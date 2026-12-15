@@ -184,18 +184,9 @@
     <section class="view" id="view-settings">
       <div class="grid-2">
         <div class="card">
-          <div class="card-head"><h2>加班计算规则</h2></div>
-          <div class="form">
-            <label class="field"><span>标准下班时间</span><input class="input" id="ruleEnd" placeholder="18:00" /></label>
-            <label class="field"><span>午休时长（分钟，周末加班时扣除）</span><input class="input" id="ruleLunch" type="number" min="0" /></label>
-            <label class="field"><span>最小计加班粒度（分钟）</span><input class="input" id="ruleMin" type="number" min="0" /></label>
-            <div class="field">
-              <span>工作日</span>
-              <div class="chips" id="ruleWorkdays"></div>
-            </div>
-            <label class="check"><input type="checkbox" id="ruleWeekendLunch" /> 周末加班扣除午休时间</label>
-            <p class="hint">工作日加班 = 下班时间 − 标准下班时间；周末/非工作日加班 = 在岗时长（可扣午休）。少于最小粒度的部分不计入。</p>
-          </div>
+          <div class="card-head"><h2>加班计算口径</h2><span class="muted">与表格公式一致</span></div>
+          <div class="rule-list" id="ruleSummary"></div>
+          <p class="hint">工作日按「下班时间 − 标准下班时间」计加班；周末及法定节假日按在岗时长（可含午休扣除）计加班，并按最小粒度向下取整。数值与表内「当日加班时长」公式列保持一致。</p>
         </div>
 
         <div class="card">
@@ -236,6 +227,14 @@
         <label class="field"><span>上班时间</span><input class="input" id="fIn" type="time" /></label>
         <label class="field"><span>下班时间</span><input class="input" id="fOut" type="time" /></label>
       </div>
+      <label class="field">
+        <span>日期类型</span>
+        <select class="select" id="fType">
+          <option value="法定工作日">法定工作日（17:00 后计加班）</option>
+          <option value="周末">周末（全部工时计加班）</option>
+          <option value="法定节假日">法定节假日（全部工时计加班）</option>
+        </select>
+      </label>
       <label class="field"><span>备注</span><input class="input" id="fNote" placeholder="例如：版本发布、周末值班" /></label>
       <div class="calc-preview" id="calcPreview">填写时间后自动计算加班</div>
     </div>

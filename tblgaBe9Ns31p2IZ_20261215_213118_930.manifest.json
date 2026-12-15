@@ -1,0 +1,173 @@
+{
+  "manifest_version": "v1",
+  "format": "ndjson",
+  "base_token": "Eu75bCNHFaHgtKsV0iXcH1UWnS4",
+  "table_id": "tblgaBe9Ns31p2IZ",
+  "rev": 240,
+  "timezone": "Asia/Shanghai",
+  "query_context": {
+    "field_scope": "all_fields",
+    "record_scope": "all_records"
+  },
+  "requested_limit": 6,
+  "records_count": 6,
+  "page_count": 1,
+  "has_more": true,
+  "next_offset": 6,
+  "record_file": "/workspace/tblgaBe9Ns31p2IZ_20261215_213118_930.ndjson",
+  "record_file_size_bytes": 2661,
+  "manifest_file": "/workspace/tblgaBe9Ns31p2IZ_20261215_213118_930.manifest.json",
+  "columns": {
+    "record_id": {
+      "physical_type": "string",
+      "stats": {
+        "max_length": 14
+      },
+      "example": "recvuZcDrbDkB5"
+    },
+    "上班打卡": {
+      "field_id": "fldcvByjbB",
+      "field_type": "button",
+      "physical_type": "null",
+      "stats": {
+        "null_count": 6
+      },
+      "hint": "All values are empty; type inference may be ambiguous. Avoid analyzing this column unless required."
+    },
+    "上班时间": {
+      "field_id": "fldvQnNjyd",
+      "field_type": "datetime",
+      "physical_type": "string|null",
+      "stats": {
+        "null_count": 0,
+        "min": "2026-09-07T07:45:00.000+08:00",
+        "max": "2026-09-12T09:21:00.000+08:00"
+      },
+      "example": "2026-09-12T09:21:00.000+08:00"
+    },
+    "下班打卡": {
+      "field_id": "fldqJpsznn",
+      "field_type": "button",
+      "physical_type": "null",
+      "stats": {
+        "null_count": 6
+      },
+      "hint": "All values are empty; type inference may be ambiguous. Avoid analyzing this column unless required."
+    },
+    "下班时间": {
+      "field_id": "fldsW1PSCc",
+      "field_type": "datetime",
+      "physical_type": "string|null",
+      "stats": {
+        "null_count": 0,
+        "min": "2026-09-07T21:00:00.000+08:00",
+        "max": "2026-09-12T19:16:00.000+08:00"
+      },
+      "example": "2026-09-12T19:16:00.000+08:00"
+    },
+    "今日加班时长": {
+      "field_id": "fld7vgwiV2",
+      "field_type": "formula",
+      "physical_type": "string|null",
+      "stats": {
+        "null_count": 0,
+        "max_length": 4
+      },
+      "example": "4.25"
+    },
+    "备注": {
+      "field_id": "fldKvtOu4N",
+      "field_type": "text",
+      "physical_type": "string|null",
+      "stats": {
+        "null_count": 6,
+        "max_length": 0
+      },
+      "hint": "All values are empty; type inference may be ambiguous. Avoid analyzing this column unless required."
+    },
+    "当日加班时长": {
+      "field_id": "fld9zEk4hJ",
+      "field_type": "formula",
+      "physical_type": "string|null",
+      "stats": {
+        "null_count": 0,
+        "max_length": 4
+      },
+      "example": "4"
+    },
+    "日期": {
+      "field_id": "fld8yvJBCq",
+      "field_type": "datetime",
+      "physical_type": "string|null",
+      "stats": {
+        "null_count": 0,
+        "min": "2026-09-07T00:00:00.000+08:00",
+        "max": "2026-09-12T00:00:00.000+08:00"
+      },
+      "example": "2026-09-12T00:00:00.000+08:00"
+    },
+    "日期类型": {
+      "field_id": "fldnuha59P",
+      "field_type": "select",
+      "physical_type": "array<string>",
+      "stats": {
+        "empty_count": 0,
+        "max_length": 1,
+        "avg_length": 1
+      },
+      "example": [
+        "法定节假日"
+      ]
+    },
+    "星期": {
+      "field_id": "fldpp8bU1z",
+      "field_type": "formula",
+      "physical_type": "string|null",
+      "stats": {
+        "null_count": 0,
+        "max_length": 2
+      },
+      "example": "周六"
+    },
+    "本周加班时长": {
+      "field_id": "fldeVVd8i3",
+      "field_type": "formula",
+      "physical_type": "string|null",
+      "stats": {
+        "null_count": 0,
+        "max_length": 3
+      },
+      "example": "8.5"
+    },
+    "本年加班时长": {
+      "field_id": "fldgbZ0BOq",
+      "field_type": "formula",
+      "physical_type": "string|null",
+      "stats": {
+        "null_count": 0,
+        "max_length": 6
+      },
+      "example": "312.75"
+    },
+    "本月加班时长": {
+      "field_id": "fldhkkaeoy",
+      "field_type": "formula",
+      "physical_type": "string|null",
+      "stats": {
+        "null_count": 0,
+        "max_length": 5
+      },
+      "example": "67.25"
+    },
+    "本月节假日加班": {
+      "field_id": "fld0AEq7e8",
+      "field_type": "formula",
+      "physical_type": "string|null",
+      "stats": {
+        "null_count": 0,
+        "max_length": 4
+      },
+      "example": "18.5"
+    }
+  }
+}

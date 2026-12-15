@@ -4,11 +4,25 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const PORT = Number(process.env.PORT || 5173);
-const MOCK = process.env.MOCK === '1';
+const PORT = Number(process.env.PORT || 8000);
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
-const DATA_DIR = path.join(ROOT, 'data');
+const TMP_ROOT = process.env.TMPDIR || '/tmp';
+
+function resolveDataDir() {
+  for (const dir of [path.join(ROOT, 'data'), path.join(TMP_ROOT, 'attendance-app-data')]) {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+      return dir;
+    } catch {
+      /* try next */
+    }
+  }
+  return path.join(TMP_ROOT, 'attendance-app-data');
+}
+
+const DATA_DIR = resolveDataDir();
 const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 const OFFSET = 8 * 3600 * 1000; // Asia/Shanghai
 const FEISHU = 'https://open.feishu.cn/open-apis';
@@ -16,13 +30,20 @@ const FEISHU = 'https://open.feishu.cn/open-apis';
 const DEFAULT_CONFIG = {
   baseToken: 'Eu75bCNHFaHgtKsV0iXcH1UWnS4',
   tableId: 'tblgaBe9Ns31p2IZ',
-  fieldMap: { date: '', inTime: '', outTime: '', overtime: '', note: '', person: '' },
+  fieldMap: {
+    date: '日期',
+    inTime: '上班时间',
+    outTime: '下班时间',
+    note: '备注',
+    dayType: '日期类型',
+    overtime: '当日加班时长',
+  },
   rules: {
-    endTime: '18:00',
-    lunchMinutes: 60,
-    minOvertime: 15,
-    workdays: [1, 2, 3, 4, 5],
-    weekendDeductLunch: false,
+    endTime: '17:00',
+    lunchStart: '12:00',
+    lunchEnd: '13:00',
+    minGranularity: 15,
+    weekendTypes: ['周末', '法定节假日'],
   },
 };
 
@@ -78,6 +99,15 @@ function cellText(v) {
   return '';
 }
 
+function cellNumber(v) {
+  if (v == null) return null;
+  if (typeof v === 'number') return v;
+  if (Array.isArray(v)) return v.length ? cellNumber(v[0]) : null;
+  if (typeof v === 'object') return 'value' in v ? cellNumber(v.value) : null;
+  const n = Number(String(v).trim());
+  return Number.isFinite(n) ? n : null;
+}
+
 function cellMs(v) {
   if (v == null) return null;
   if (typeof v === 'number') return v;
@@ -90,95 +120,75 @@ function cellMs(v) {
   }
   if (typeof v === 'object') {
     if (typeof v.value === 'number') return v.value;
-    if ('value' in v) return cellMs(v.value);
-    return null;
+    return 'value' in v ? cellMs(v.value) : null;
   }
   const s = String(v).trim();
   if (/^\d{10,13}$/.test(s)) return Number(s.length === 10 ? Number(s) * 1000 : Number(s));
   const m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{2}))?/);
-  if (m) {
-    const date = `${m[1]}-${pad(m[2])}-${pad(m[3])}`;
-    const time = m[4] ? `${pad(m[4])}:${m[5]}` : '00:00';
-    return msFromLocal(date, time);
-  }
-  const t = s.match(/^(\d{1,2}):(\d{2})$/);
-  if (t) return msFromLocal('1970-01-01', `${pad(t[1])}:${t[2]}`);
+  if (m) return msFromLocal(`${m[1]}-${pad(m[2])}-${pad(m[3])}`, m[4] ? `${pad(m[4])}:${m[5]}` : '00:00');
   return null;
 }
 
-/* ---------------- field detection ---------------- */
+/* ---------------- overtime rule (mirrors the Bitable formula) ---------------- */
 
-const FIELD_TYPE_NAME = {
-  1: '多行文本', 2: '数字', 3: '单选', 4: '多选', 5: '日期', 7: '复选框', 11: '人员',
-  13: '电话', 15: '超链接', 17: '附件', 18: '关联', 20: '公式', 21: '双向关联', 22: '地理位置',
-  23: '群聊', 1001: '创建时间', 1002: '最后更新时间', 1003: '创建人', 1004: '修改人', 1005: '自动编号',
+const toMin = (t, fallback = 0) => {
+  if (!t) return fallback;
+  const [h, m] = String(t).split(':').map(Number);
+  return Number.isFinite(h) ? h * 60 + (m || 0) : fallback;
 };
 
-const READONLY_TYPES = new Set([20, 1001, 1002, 1003, 1004, 1005]);
-
-const MATCHERS = {
-  date: [/日期/, /date/i, /哪天/, /当天/, /^日$/],
-  inTime: [/上班/, /签到/, /到岗/, /开始/, /入场/, /in\b/i, /clock.?in/i, /start/i],
-  outTime: [/下班/, /签退/, /离岗/, /结束/, /退场/, /out\b/i, /clock.?out/i, /end/i],
-  overtime: [/加班/, /overtime/i, /时长/, /超时/],
-  note: [/备注/, /说明/, /事由/, /remark/i, /note/i, /memo/i],
-  person: [/姓名/, /人员/, /员工/, /名字/, /name/i],
-};
-
-function autoMap(fields) {
-  const map = { date: '', inTime: '', outTime: '', overtime: '', note: '', person: '' };
-  const taken = new Set();
-  const pick = (key) => {
-    for (const re of MATCHERS[key]) {
-      for (const f of fields) {
-        if (taken.has(f.fieldId)) continue;
-        if (re.test(f.fieldName)) {
-          taken.add(f.fieldId);
-          map[key] = f.fieldName;
-          return;
-        }
-      }
-    }
-  };
-  ['inTime', 'outTime', 'date', 'overtime', 'note', 'person'].forEach(pick);
-  if (!map.date) {
-    const dt = fields.find((f) => f.type === 5 && !taken.has(f.fieldId));
-    if (dt) {
-      map.date = dt.fieldName;
-      taken.add(dt.fieldId);
-    }
+function computeOvertime(record, rules) {
+  if (!record.inTime || !record.outTime) return null;
+  const inMin = toMin(record.inTime);
+  let outMin = toMin(record.outTime);
+  if (outMin <= inMin) outMin += 24 * 60;
+  const weekend = (rules.weekendTypes || []).includes(record.dayType);
+  const granularity = Number(rules.minGranularity || 0);
+  let minutes;
+  if (!weekend) {
+    const end = toMin(rules.endTime, 17 * 60);
+    minutes = Math.max(0, outMin - end);
+  } else {
+    minutes = Math.max(0, outMin - inMin);
+    const ls = toMin(rules.lunchStart, 12 * 60);
+    const le = toMin(rules.lunchEnd, 13 * 60);
+    if (inMin <= ls && outMin >= le) minutes -= le - ls;
   }
-  return map;
+  if (granularity > 0) minutes = Math.floor(minutes / granularity) * granularity;
+  return {
+    overtimeMinutes: minutes,
+    overtimeHours: Math.round((minutes / 60) * 100) / 100,
+    workedMinutes: outMin - inMin,
+    isWeekend: weekend,
+  };
 }
 
 /* ---------------- feishu client ---------------- */
 
-let tokenState = { token: '', source: '' };
-
 function resolveToken(req) {
   const header = req?.headers?.['x-feishu-token'];
-  if (header) return { token: header, source: 'header' };
+  if (header) return { token: header, source: '手动填写' };
   const cfg = readConfig();
-  if (cfg.token) return { token: cfg.token, source: 'config' };
+  if (cfg.token) return { token: cfg.token, source: '配置文件' };
   if (process.env.LARKSUITE_CLI_USER_ACCESS_TOKEN) {
-    return { token: process.env.LARKSUITE_CLI_USER_ACCESS_TOKEN, source: 'env' };
+    return { token: process.env.LARKSUITE_CLI_USER_ACCESS_TOKEN, source: '环境变量' };
   }
-  return { token: '', source: 'none' };
+  return { token: '', source: '未配置' };
 }
 
 class FeishuError extends Error {
-  constructor(message, code, detail) {
+  constructor(message, code) {
     super(message);
     this.code = code;
-    this.detail = detail;
   }
 }
 
 function friendly(code, msg) {
-  if (code === 91403 || code === 1254302) return '无权访问该多维表格（请确认表已共享给当前飞书账号，且应用权限已开启）';
-  if (code === 1254005) return '多维表格或数据表不存在，请检查链接';
-  if (code === 99991663 || code === 99991661) return '飞书访问令牌失效，请在「设置」中更新 token';
-  return msg || `飞书接口返回错误码 ${code}`;
+  if (code === 91403 || code === 1254302) return '无权访问该多维表格，请确认表已共享给当前账号';
+  if (code === 1254005 || code === 1254040) return '多维表格或数据表不存在，请检查链接';
+  if (code === 99991663 || code === 99991661 || code === 99991668) return '飞书令牌已失效，请在设置中更新 token';
+  if (code === 1254291) return '写入过于频繁，请稍后重试';
+  return msg || `飞书接口错误 ${code}`;
 }
 
 async function feishu(req, method, apiPath, body) {
@@ -186,35 +196,32 @@ async function feishu(req, method, apiPath, body) {
   if (!token) throw new FeishuError('缺少飞书访问令牌', 'no-token');
   const res = await fetch(FEISHU + apiPath, {
     method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json; charset=utf-8',
-    },
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=utf-8' },
     body: body ? JSON.stringify(body) : undefined,
   });
   const json = await res.json().catch(() => ({}));
-  if (json.code !== 0) {
-    throw new FeishuError(friendly(json.code, json.msg), json.code, json);
-  }
+  if (json.code !== 0) throw new FeishuError(friendly(json.code, json.msg), json.code);
   return json.data;
 }
 
-function basePath(cfg) {
-  return `/bitable/v1/apps/${cfg.baseToken}/tables/${cfg.tableId}`;
-}
+const basePath = (cfg) => `/bitable/v1/apps/${cfg.baseToken}/tables/${cfg.tableId}`;
+
+const FIELD_TYPE_NAME = {
+  1: '文本', 2: '数字', 3: '单选', 4: '多选', 5: '日期', 7: '复选框', 11: '人员', 13: '电话',
+  15: '链接', 17: '附件', 18: '关联', 20: '公式', 21: '查找引用', 22: '地理位置', 23: '群聊',
+  1001: '创建时间', 1002: '更新时间', 1003: '创建人', 1004: '修改人', 1005: '自动编号',
+};
+const READONLY_TYPES = new Set([20, 21, 1001, 1002, 1003, 1004, 1005]);
 
 async function listFields(req, cfg) {
-  const out = [];
-  let pageToken = '';
-  do {
-    const q = `?page_size=100${pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''}`;
-    const data = await feishu(req, 'GET', `${basePath(cfg)}/fields${q}`);
-    for (const f of data.items || []) {
-      out.push({ fieldId: f.field_id, fieldName: f.field_name, type: f.type, typeName: FIELD_TYPE_NAME[f.type] || `类型${f.type}` });
-    }
-    pageToken = data.has_more ? data.page_token : '';
-  } while (pageToken);
-  return out;
+  const data = await feishu(req, 'GET', `${basePath(cfg)}/fields?page_size=100`);
+  return (data.items || []).map((f) => ({
+    fieldId: f.field_id,
+    fieldName: f.field_name,
+    type: typeof f.type === 'number' ? f.type : null,
+    typeName: FIELD_TYPE_NAME[f.type] || String(f.type || ''),
+    options: (f.property?.options || []).map((o) => o.name),
+  }));
 }
 
 async function listRecords(req, cfg, fields) {
@@ -222,81 +229,63 @@ async function listRecords(req, cfg, fields) {
   let pageToken = '';
   do {
     const data = await feishu(req, 'POST', `${basePath(cfg)}/records/search?page_size=500`, {
-      automatic_fields: false,
       ...(pageToken ? { page_token: pageToken } : {}),
     });
-    for (const r of data.items || []) items.push(r);
+    items.push(...(data.items || []));
     pageToken = data.has_more ? data.page_token : '';
   } while (pageToken);
   return items.map((r) => normalizeRecord(r, cfg, fields));
 }
 
 function normalizeRecord(r, cfg, fields) {
-  const map = cfg.fieldMap;
   const byName = new Map(fields.map((f) => [f.fieldName, f]));
   const get = (name) => (name ? r.fields?.[name] : undefined);
-
-  const dateField = byName.get(map.date);
-  const inField = byName.get(map.inTime);
-  const outField = byName.get(map.outTime);
-
+  const dateField = byName.get(cfg.fieldMap.date);
   let date = '';
   let inTime = '';
   let outTime = '';
 
-  if (dateField) {
-    if (dateField.type === 5 || dateField.type === 1001 || dateField.type === 1002) {
-      const ms = cellMs(get(map.date));
-      if (ms) date = localParts(ms).date;
-    } else {
-      const txt = cellText(get(map.date));
-      const m = txt.match(/(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})/);
+  const readDate = () => {
+    if (!dateField) return;
+    const ms = cellMs(get(cfg.fieldMap.date));
+    if (ms) date = localParts(ms).date;
+    else {
+      const m = cellText(get(cfg.fieldMap.date)).match(/(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})/);
       if (m) date = `${m[1]}-${pad(m[2])}-${pad(m[3])}`;
-      else {
-        const ms = cellMs(get(map.date));
-        if (ms) date = localParts(ms).date;
-      }
     }
-  }
-  if (inField) {
-    if (inField.type === 5) {
-      const ms = cellMs(get(map.inTime));
-      if (ms) {
-        inTime = localParts(ms).time;
-        if (!date) date = localParts(ms).date;
-      }
-    } else {
-      inTime = normalizeTimeText(cellText(get(map.inTime)));
+  };
+  readDate();
+
+  const timeOf = (name) => {
+    const f = byName.get(name);
+    if (!f) return { time: '', ms: null };
+    if (f.type === 5 || f.type === 1001 || f.type === 1002) {
+      const ms = cellMs(get(name));
+      return ms ? { time: localParts(ms).time, ms } : { time: '', ms: null };
     }
-  }
-  if (outField) {
-    if (outField.type === 5) {
-      const ms = cellMs(get(map.outTime));
-      if (ms) outTime = localParts(ms).time;
-      // 下班时间早于上班时间时可能是次日，仍取时间部分
-    } else {
-      outTime = normalizeTimeText(cellText(get(map.outTime)));
-    }
-  }
+    const txt = cellText(get(name));
+    const m = txt.match(/(\d{1,2}):(\d{2})/);
+    return { time: m ? `${pad(m[1])}:${m[2]}` : '', ms: null, text: txt };
+  };
+
+  const inV = timeOf(cfg.fieldMap.inTime);
+  const outV = timeOf(cfg.fieldMap.outTime);
+  inTime = inV.time;
+  outTime = outV.time;
+  if (!date && inV.ms) date = localParts(inV.ms).date;
+
+  const dayType = cellText(get(cfg.fieldMap.dayType));
+  const overtimeHours = cellNumber(get(cfg.fieldMap.overtime));
 
   return {
     recordId: r.record_id,
     date,
     inTime,
     outTime,
-    note: cellText(get(map.note)),
-    person: cellText(get(map.person)),
-    overtimeRaw: map.overtime ? cellText(get(map.overtime)) : '',
+    note: cellText(get(cfg.fieldMap.note)),
+    dayType,
+    overtimeHours: overtimeHours == null ? null : overtimeHours,
   };
-}
-
-function normalizeTimeText(txt) {
-  if (!txt) return '';
-  const m = String(txt).match(/(\d{1,2}):(\d{2})/);
-  if (m) return `${pad(m[1])}:${m[2]}`;
-  const ms = cellMs(txt);
-  if (ms) return localParts(ms).time;
-  return '';
 }
 
 function buildPayload(input, cfg, fields) {
@@ -307,75 +296,30 @@ function buildPayload(input, cfg, fields) {
     const f = byName.get(name);
     if (!f || READONLY_TYPES.has(f.type)) return;
     if (value === '' || value == null) {
-      payload[name] = f.type === 5 ? null : '';
+      payload[name] = f.type === 5 || f.type === 3 ? null : f.type === 4 ? [] : '';
       return;
     }
-    if (kind === 'date') {
-      payload[name] = f.type === 5 ? msFromLocal(value, '00:00') : value;
-    } else if (kind === 'time') {
-      if (f.type === 5) {
-        payload[name] = msFromLocal(input.date, value);
-      } else {
-        payload[name] = value;
-      }
-    } else if (kind === 'number') {
-      payload[name] = Number(value);
-    } else {
-      payload[name] = String(value);
-    }
+    if (kind === 'date') payload[name] = f.type === 5 ? msFromLocal(value, '00:00') : String(value);
+    else if (kind === 'time') payload[name] = f.type === 5 ? msFromLocal(input.date, value) : String(value);
+    else if (kind === 'select') payload[name] = f.type === 4 ? [String(value)] : String(value);
+    else payload[name] = String(value);
   };
   put(cfg.fieldMap.date, input.date, 'date');
   put(cfg.fieldMap.inTime, input.inTime, 'time');
   put(cfg.fieldMap.outTime, input.outTime, 'time');
   put(cfg.fieldMap.note, input.note, 'text');
-  if (input.overtimeHours != null && input.overtimeHours !== '') {
-    const f = byName.get(cfg.fieldMap.overtime);
-    if (f && f.type === 2) put(cfg.fieldMap.overtime, input.overtimeHours, 'number');
-  }
+  put(cfg.fieldMap.dayType, input.dayType, 'select');
   if (!Object.keys(payload).length) {
-    throw new FeishuError('未映射任何可写字段，请先在「设置」中完成字段映射', 'no-mapping');
+    throw new FeishuError('没有可写入的字段，请先在设置中完成字段映射', 'no-mapping');
   }
   return payload;
 }
 
-/* ---------------- mock store ---------------- */
-
-const mockStore = (() => {
-  const fields = [
-    { fieldId: 'fldDate', fieldName: '日期', type: 5, typeName: '日期' },
-    { fieldId: 'fldIn', fieldName: '上班时间', type: 5, typeName: '日期' },
-    { fieldId: 'fldOut', fieldName: '下班时间', type: 5, typeName: '日期' },
-    { fieldId: 'fldNote', fieldName: '备注', type: 1, typeName: '多行文本' },
-    { fieldId: 'fldOt', fieldName: '加班时长', type: 2, typeName: '数字' },
-  ];
-  const records = [];
-  const today = new Date(Date.now() + OFFSET);
-  for (let i = 45; i >= 1; i--) {
-    const dt = new Date(today.getTime() - i * 86400000);
-    const dow = dt.getUTCDay();
-    if (dow === 0 && i % 3 === 0) continue;
-    const date = `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
-    const weekend = dow === 0 || dow === 6;
-    const inTime = weekend ? `${9 + (i % 2)}:${i % 2 ? '40' : '10'}` : `09:0${i % 6}`;
-    const outHour = weekend ? 15 + (i % 3) : 18 + Math.min(3, (i * 7) % 4);
-    const outTime = `${pad(outHour)}:${pad((i * 13) % 60)}`;
-    records.push({
-      recordId: `mock_${i}`,
-      date, inTime, outTime,
-      note: weekend ? '周末值班' : i % 7 === 0 ? '版本发布' : '',
-      person: '曹青',
-      overtimeRaw: '',
-    });
-  }
-  return { fields, records, seq: 100 };
-})();
-
 /* ---------------- http helpers ---------------- */
 
 function sendJson(res, status, data) {
-  const body = JSON.stringify(data);
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-  res.end(body);
+  res.end(JSON.stringify(data));
 }
 
 function readBody(req) {
@@ -383,13 +327,13 @@ function readBody(req) {
     let raw = '';
     req.on('data', (c) => {
       raw += c;
-      if (raw.length > 1e6) reject(new Error('payload too large'));
+      if (raw.length > 2e6) reject(new Error('payload too large'));
     });
     req.on('end', () => {
       if (!raw) return resolve({});
       try {
         resolve(JSON.parse(raw));
-      } catch (e) {
+      } catch {
         reject(new Error('invalid json'));
       }
     });
@@ -397,84 +341,32 @@ function readBody(req) {
   });
 }
 
-function computeOvertime(record, rules) {
-  if (!record.inTime || !record.outTime) return null;
-  const toMin = (t) => {
-    const [h, m] = String(t).split(':').map(Number);
-    return h * 60 + m;
-  };
-  const inMin = toMin(record.inTime);
-  let outMin = toMin(record.outTime);
-  if (outMin <= inMin) outMin += 24 * 60;
-  const weekday = new Date(`${record.date}T00:00:00+08:00`).getDay();
-  const isWorkday = rules.workdays.includes(weekday);
-  const endMin = toMin(rules.endTime || '18:00');
-  let overtime = 0;
-  let worked = outMin - inMin;
-  if (isWorkday) {
-    overtime = Math.max(0, outMin - endMin);
-  } else {
-    overtime = worked - (rules.weekendDeductLunch ? Number(rules.lunchMinutes || 0) : 0);
-  }
-  overtime = Math.max(0, overtime);
-  if (overtime < Number(rules.minOvertime || 0)) overtime = 0;
-  return { overtime, worked, isWorkday };
-}
-
 /* ---------------- routes ---------------- */
 
 async function handleState(req, res, cfg) {
-  if (MOCK) {
-    return sendJson(res, 200, {
-      ok: true,
-      mock: true,
-      connection: { ok: true, message: '演示模式（MOCK=1）：数据来自本地模拟，不会写入飞书' },
-      fields: mockStore.fields,
-      mapping: {
-        date: cfg.fieldMap.date || '日期',
-        inTime: cfg.fieldMap.inTime || '上班时间',
-        outTime: cfg.fieldMap.outTime || '下班时间',
-        note: cfg.fieldMap.note || '备注',
-        overtime: cfg.fieldMap.overtime || '加班时长',
-        person: cfg.fieldMap.person || '',
-      },
-      rules: cfg.rules,
-      base: { baseToken: cfg.baseToken, tableId: cfg.tableId },
-      tokenSource: 'mock',
-      records: mockStore.records,
-    });
-  }
+  const token = resolveToken(req);
   try {
     const fields = await listFields(req, cfg);
-    const mapping = {
-      ...cfg.fieldMap,
-      ...Object.fromEntries(Object.entries(autoMap(fields)).filter(([k, v]) => v && !cfg.fieldMap[k])),
-    };
-    const effective = { ...cfg, fieldMap: mapping };
-    const records = await listRecords(req, effective, fields);
-    const hasToken = !!resolveToken(req).token;
-    return sendJson(res, 200, {
+    const records = await listRecords(req, cfg, fields);
+    sendJson(res, 200, {
       ok: true,
-      connection: {
-        ok: true,
-        message: hasToken ? '已连接多维表格' : '已连接',
-      },
-      fields,
-      mapping,
-      rules: cfg.rules,
+      connection: { ok: true, message: '已连接飞书多维表格' },
       base: { baseToken: cfg.baseToken, tableId: cfg.tableId },
-      tokenSource: resolveToken(req).source,
+      tokenSource: token.source,
+      fields,
+      mapping: cfg.fieldMap,
+      rules: cfg.rules,
       records,
     });
   } catch (err) {
-    return sendJson(res, 200, {
+    sendJson(res, 200, {
       ok: false,
       connection: { ok: false, code: err.code, message: err.message },
+      base: { baseToken: cfg.baseToken, tableId: cfg.tableId },
+      tokenSource: token.source,
       fields: [],
       mapping: cfg.fieldMap,
       rules: cfg.rules,
-      base: { baseToken: cfg.baseToken, tableId: cfg.tableId },
-      tokenSource: resolveToken(req).source,
       records: [],
     });
   }
@@ -482,8 +374,8 @@ async function handleState(req, res, cfg) {
 
 async function route(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  const cfg = readConfig();
   const p = url.pathname;
+  const cfg = readConfig();
 
   if (p === '/api/state' && req.method === 'GET') return handleState(req, res, cfg);
 
@@ -498,33 +390,20 @@ async function route(req, res) {
       ...('token' in body ? { token: String(body.token || '') } : {}),
     };
     writeConfig(next);
-    return sendJson(res, 200, { ok: true, config: { ...next, token: next.token ? '***' : '' } });
+    return sendJson(res, 200, { ok: true });
   }
 
   if (p === '/api/records' && req.method === 'POST') {
     const body = await readBody(req);
     if (!body.date) return sendJson(res, 400, { ok: false, message: '请填写日期' });
-    if (MOCK) {
-      const rec = {
-        recordId: `mock_${mockStore.seq++}`,
-        date: body.date,
-        inTime: body.inTime || '',
-        outTime: body.outTime || '',
-        note: body.note || '',
-        person: '曹青',
-        overtimeRaw: '',
-      };
-      mockStore.records.push(rec);
-      return sendJson(res, 200, { ok: true, record: rec });
-    }
     try {
       const fields = await listFields(req, cfg);
       const payload = buildPayload(body, cfg, fields);
       const data = await feishu(req, 'POST', `${basePath(cfg)}/records`, { fields: payload });
-      return sendJson(res, 200, {
-        ok: true,
-        record: { recordId: data.record?.record_id, date: body.date, inTime: body.inTime || '', outTime: body.outTime || '', note: body.note || '' },
-      });
+      const record = { ...body, recordId: data.record?.record_id, overtimeHours: null };
+      const computed = computeOvertime(record, cfg.rules);
+      if (computed) record.overtimeHours = computed.overtimeHours;
+      return sendJson(res, 200, { ok: true, record });
     } catch (err) {
       return sendJson(res, 400, { ok: false, message: err.message, code: err.code });
     }
@@ -534,52 +413,28 @@ async function route(req, res) {
   if (recMatch && (req.method === 'PATCH' || req.method === 'PUT')) {
     const recordId = decodeURIComponent(recMatch[1]);
     const body = await readBody(req);
-    if (MOCK) {
-      const rec = mockStore.records.find((r) => r.recordId === recordId);
-      if (!rec) return sendJson(res, 404, { ok: false, message: '记录不存在' });
-      Object.assign(rec, {
-        date: body.date ?? rec.date,
-        inTime: body.inTime ?? rec.inTime,
-        outTime: body.outTime ?? rec.outTime,
-        note: body.note ?? rec.note,
-      });
-      return sendJson(res, 200, { ok: true, record: rec });
-    }
     try {
       const fields = await listFields(req, cfg);
-      const payload = buildPayload({ ...body }, cfg, fields);
+      const payload = buildPayload(body, cfg, fields);
       await feishu(req, 'PUT', `${basePath(cfg)}/records/${recordId}`, { fields: payload });
-      return sendJson(res, 200, {
-        ok: true,
-        record: { recordId, date: body.date, inTime: body.inTime || '', outTime: body.outTime || '', note: body.note || '' },
-      });
+      const record = { ...body, recordId };
+      const computed = computeOvertime(record, cfg.rules);
+      return sendJson(res, 200, { ok: true, record: { ...record, overtimeHours: computed ? computed.overtimeHours : null } });
     } catch (err) {
       return sendJson(res, 400, { ok: false, message: err.message, code: err.code });
     }
   }
 
   if (recMatch && req.method === 'DELETE') {
-    const recordId = decodeURIComponent(recMatch[1]);
-    if (MOCK) {
-      const idx = mockStore.records.findIndex((r) => r.recordId === recordId);
-      if (idx >= 0) mockStore.records.splice(idx, 1);
-      return sendJson(res, 200, { ok: true });
-    }
     try {
-      await feishu(req, 'DELETE', `${basePath(cfg)}/records/${recordId}`);
+      await feishu(req, 'DELETE', `${basePath(cfg)}/records/${decodeURIComponent(recMatch[1])}`);
       return sendJson(res, 200, { ok: true });
     } catch (err) {
       return sendJson(res, 400, { ok: false, message: err.message, code: err.code });
     }
   }
 
-  if (p === '/api/compute' && req.method === 'POST') {
-    const body = await readBody(req);
-    return sendJson(res, 200, { ok: true, result: computeOvertime(body.record || {}, { ...cfg.rules, ...(body.rules || {}) }) });
-  }
-
-  // static
-  const filePath = path.join(PUBLIC_DIR, p === '/' ? 'index.html' : p.replace(/^\/+/, ''));
+  const filePath = path.join(PUBLIC_DIR, p === '/' ? 'index.html' : decodeURIComponent(p).replace(/^\/+/, ''));
   if (!filePath.startsWith(PUBLIC_DIR)) {
     res.writeHead(403).end('forbidden');
     return;
@@ -590,18 +445,17 @@ async function route(req, res) {
       return;
     }
     const ext = path.extname(filePath);
-    const type = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' }[ext] || 'application/octet-stream';
-    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache' });
+    const types = {
+      '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon',
+    };
+    res.writeHead(200, { 'Content-Type': types[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
     res.end(buf);
   });
 }
 
 http
   .createServer((req, res) => {
-    route(req, res).catch((err) => {
-      sendJson(res, 500, { ok: false, message: err.message || '服务器内部错误' });
-    });
+    route(req, res).catch((err) => sendJson(res, 500, { ok: false, message: err.message || '服务器内部错误' }));
   })
-  .listen(PORT, () => {
-    console.log(`[attendance] http://localhost:${PORT}  mock=${MOCK}`);
-  });
+  .listen(PORT, () => console.log(`[attendance] http://localhost:${PORT}`));
