@@ -27,6 +27,15 @@ const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 const OFFSET = 8 * 3600 * 1000; // Asia/Shanghai
 const FEISHU = 'https://open.feishu.cn/open-apis';
 
+/* 部署时可随包附带 runtime-config.json（不进入前端静态目录），用于预置凭据与数据源 */
+const RUNTIME_CONFIG = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(ROOT, 'runtime-config.json'), 'utf8'));
+  } catch {
+    return {};
+  }
+})();
+
 const DEFAULT_CONFIG = {
   baseToken: 'Eu75bCNHFaHgtKsV0iXcH1UWnS4',
   tableId: 'tblgaBe9Ns31p2IZ',
@@ -47,19 +56,26 @@ const DEFAULT_CONFIG = {
   },
 };
 
+const BASE_CONFIG = {
+  ...DEFAULT_CONFIG,
+  ...RUNTIME_CONFIG,
+  fieldMap: { ...DEFAULT_CONFIG.fieldMap, ...(RUNTIME_CONFIG.fieldMap || {}) },
+  rules: { ...DEFAULT_CONFIG.rules, ...(RUNTIME_CONFIG.rules || {}) },
+};
+
 /* ---------------- config ---------------- */
 
 function readConfig() {
   try {
     const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
     return {
-      ...DEFAULT_CONFIG,
+      ...BASE_CONFIG,
       ...raw,
-      fieldMap: { ...DEFAULT_CONFIG.fieldMap, ...(raw.fieldMap || {}) },
-      rules: { ...DEFAULT_CONFIG.rules, ...(raw.rules || {}) },
+      fieldMap: { ...BASE_CONFIG.fieldMap, ...(raw.fieldMap || {}) },
+      rules: { ...BASE_CONFIG.rules, ...(raw.rules || {}) },
     };
   } catch {
-    return JSON.parse(JSON.stringify(DEFAULT_CONFIG));
+    return JSON.parse(JSON.stringify(BASE_CONFIG));
   }
 }
 
@@ -165,14 +181,40 @@ function computeOvertime(record, rules) {
 
 /* ---------------- feishu client ---------------- */
 
-function resolveToken(req) {
+const appToken = { token: '', expiresAt: 0 };
+
+function appCreds() {
+  const id = process.env.FEISHU_APP_ID || '';
+  const secret = process.env.FEISHU_APP_SECRET || '';
+  return id && secret ? { id, secret } : null;
+}
+
+async function tenantToken(creds) {
+  if (appToken.token && Date.now() < appToken.expiresAt - 300000) return appToken.token;
+  const res = await fetch(`${FEISHU}/auth/v3/tenant_access_token/internal`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify({ app_id: creds.id, app_secret: creds.secret }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (json.code !== 0 || !json.tenant_access_token) {
+    throw new FeishuError(`自建应用凭据无效：${json.msg || json.code}`, json.code);
+  }
+  appToken.token = json.tenant_access_token;
+  appToken.expiresAt = Date.now() + (Number(json.expire || 7200) - 60) * 1000;
+  return appToken.token;
+}
+
+// 凭据优先级：请求头 > 自建应用（长期有效、自动续期）> 配置文件 > 环境变量
+async function resolveToken(req) {
   const header = req?.headers?.['x-feishu-token'];
   if (header) return { token: header, source: '手动填写' };
+  const creds = appCreds();
+  if (creds) return { token: await tenantToken(creds), source: '自建应用' };
   const cfg = readConfig();
   if (cfg.token) return { token: cfg.token, source: '配置文件' };
-  if (process.env.LARKSUITE_CLI_USER_ACCESS_TOKEN) {
-    return { token: process.env.LARKSUITE_CLI_USER_ACCESS_TOKEN, source: '环境变量' };
-  }
+  const envToken = process.env.FEISHU_USER_ACCESS_TOKEN || process.env.LARKSUITE_CLI_USER_ACCESS_TOKEN;
+  if (envToken) return { token: envToken, source: '环境变量' };
   return { token: '', source: '未配置' };
 }
 
@@ -192,7 +234,7 @@ function friendly(code, msg) {
 }
 
 async function feishu(req, method, apiPath, body) {
-  const { token } = resolveToken(req);
+  const { token } = await resolveToken(req);
   if (!token) throw new FeishuError('缺少飞书访问令牌', 'no-token');
   const res = await fetch(FEISHU + apiPath, {
     method,
@@ -315,6 +357,40 @@ function buildPayload(input, cfg, fields) {
   return payload;
 }
 
+/* ---------------- snapshot cache + scheduled sync ---------------- */
+
+const SYNC_INTERVAL_SEC = Math.max(60, Number(process.env.SYNC_INTERVAL_SEC || 300));
+const cache = { records: [], fields: [], mapping: null, syncedAt: 0, error: null, syncing: null };
+
+async function syncNow(req) {
+  if (cache.syncing) return cache.syncing;
+  cache.syncing = (async () => {
+    const cfg = readConfig();
+    const fields = await listFields(req, cfg);
+    const records = await listRecords(req, cfg, fields);
+    cache.fields = fields;
+    cache.records = records;
+    cache.mapping = cfg.fieldMap;
+    cache.syncedAt = Date.now();
+    cache.error = null;
+  })()
+    .catch((err) => {
+      cache.error = err.message;
+      throw err;
+    })
+    .finally(() => {
+      cache.syncing = null;
+    });
+  return cache.syncing;
+}
+
+function scheduleSync() {
+  const timer = setInterval(() => {
+    syncNow(null).catch((err) => console.warn('[sync] failed:', err.message));
+  }, SYNC_INTERVAL_SEC * 1000);
+  timer.unref?.();
+}
+
 /* ---------------- http helpers ---------------- */
 
 function sendJson(res, status, data) {
@@ -344,32 +420,36 @@ function readBody(req) {
 /* ---------------- routes ---------------- */
 
 async function handleState(req, res, cfg) {
-  const token = resolveToken(req);
-  try {
-    const fields = await listFields(req, cfg);
-    const records = await listRecords(req, cfg, fields);
-    sendJson(res, 200, {
-      ok: true,
-      connection: { ok: true, message: '已连接飞书多维表格' },
-      base: { baseToken: cfg.baseToken, tableId: cfg.tableId },
-      tokenSource: token.source,
-      fields,
-      mapping: cfg.fieldMap,
-      rules: cfg.rules,
-      records,
-    });
-  } catch (err) {
-    sendJson(res, 200, {
-      ok: false,
-      connection: { ok: false, code: err.code, message: err.message },
-      base: { baseToken: cfg.baseToken, tableId: cfg.tableId },
-      tokenSource: token.source,
-      fields: [],
-      mapping: cfg.fieldMap,
-      rules: cfg.rules,
-      records: [],
-    });
+  const token = await resolveToken(req);
+  let firstSyncError = null;
+  if (!cache.syncedAt) {
+    try {
+      await syncNow(req);
+    } catch (err) {
+      firstSyncError = err.message;
+    }
+  } else if (Date.now() - cache.syncedAt > SYNC_INTERVAL_SEC * 1000) {
+    syncNow(req).catch(() => {});
   }
+
+  const ok = !!cache.syncedAt;
+  const staleMinutes = cache.syncedAt ? Math.round((Date.now() - cache.syncedAt) / 60000) : null;
+  let message = '已连接飞书多维表格';
+  if (!ok) message = firstSyncError || cache.error || '无法连接飞书多维表格';
+  else if (cache.error) message = `实时同步失败（${cache.error}），当前展示 ${staleMinutes} 分钟前的数据`;
+
+  sendJson(res, 200, {
+    ok,
+    connection: { ok, message },
+    base: { baseToken: cfg.baseToken, tableId: cfg.tableId },
+    tokenSource: token.source,
+    fields: cache.fields,
+    mapping: cache.mapping || cfg.fieldMap,
+    rules: cfg.rules,
+    records: cache.records,
+    syncedAt: cache.syncedAt,
+    syncIntervalSec: SYNC_INTERVAL_SEC,
+  });
 }
 
 async function route(req, res) {
@@ -378,6 +458,15 @@ async function route(req, res) {
   const cfg = readConfig();
 
   if (p === '/api/state' && req.method === 'GET') return handleState(req, res, cfg);
+
+  if (p === '/api/refresh' && req.method === 'POST') {
+    try {
+      await syncNow(req);
+      return sendJson(res, 200, { ok: true, syncedAt: cache.syncedAt, records: cache.records.length });
+    } catch (err) {
+      return sendJson(res, 200, { ok: false, message: err.message, syncedAt: cache.syncedAt });
+    }
+  }
 
   if (p === '/api/settings' && req.method === 'PUT') {
     const body = await readBody(req);
@@ -390,6 +479,10 @@ async function route(req, res) {
       ...('token' in body ? { token: String(body.token || '') } : {}),
     };
     writeConfig(next);
+    cache.syncedAt = 0;
+    cache.records = [];
+    cache.fields = [];
+    cache.mapping = null;
     return sendJson(res, 200, { ok: true });
   }
 
@@ -403,6 +496,7 @@ async function route(req, res) {
       const record = { ...body, recordId: data.record?.record_id, overtimeHours: null };
       const computed = computeOvertime(record, cfg.rules);
       if (computed) record.overtimeHours = computed.overtimeHours;
+      await syncNow(req).catch(() => {});
       return sendJson(res, 200, { ok: true, record });
     } catch (err) {
       return sendJson(res, 400, { ok: false, message: err.message, code: err.code });
@@ -419,6 +513,7 @@ async function route(req, res) {
       await feishu(req, 'PUT', `${basePath(cfg)}/records/${recordId}`, { fields: payload });
       const record = { ...body, recordId };
       const computed = computeOvertime(record, cfg.rules);
+      await syncNow(req).catch(() => {});
       return sendJson(res, 200, { ok: true, record: { ...record, overtimeHours: computed ? computed.overtimeHours : null } });
     } catch (err) {
       return sendJson(res, 400, { ok: false, message: err.message, code: err.code });
@@ -428,6 +523,7 @@ async function route(req, res) {
   if (recMatch && req.method === 'DELETE') {
     try {
       await feishu(req, 'DELETE', `${basePath(cfg)}/records/${decodeURIComponent(recMatch[1])}`);
+      await syncNow(req).catch(() => {});
       return sendJson(res, 200, { ok: true });
     } catch (err) {
       return sendJson(res, 400, { ok: false, message: err.message, code: err.code });
@@ -458,4 +554,10 @@ http
   .createServer((req, res) => {
     route(req, res).catch((err) => sendJson(res, 500, { ok: false, message: err.message || '服务器内部错误' }));
   })
-  .listen(PORT, () => console.log(`[attendance] http://localhost:${PORT}`));
+  .listen(PORT, '0.0.0.0', () => {
+    console.log(`[attendance] listening on ${PORT}, auto-sync every ${SYNC_INTERVAL_SEC}s`);
+    scheduleSync();
+    syncNow(null)
+      .then(() => console.log(`[attendance] initial sync ok: ${cache.records.length} records`))
+      .catch((err) => console.warn(`[attendance] initial sync failed: ${err.message}`));
+  });

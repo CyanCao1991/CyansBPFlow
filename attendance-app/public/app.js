@@ -121,6 +121,8 @@ async function loadState() {
     S.conn = data.connection || { ok: false, message: '未知状态' };
     S.base = data.base || {};
     S.tokenSource = data.tokenSource || '';
+    S.syncedAt = data.syncedAt || 0;
+    S.syncIntervalSec = data.syncIntervalSec || 300;
     renderConn();
     renderMonthSelect();
     renderAll();
@@ -136,12 +138,24 @@ function renderConn() {
   const text = $('#connText');
   pill.className = `conn ${S.conn.ok ? 'ok' : 'bad'}`;
   text.textContent = S.conn.ok ? '已连接多维表格' : '连接异常';
-  $('#sideNote').textContent = S.conn.ok ? `表：${S.base.tableId || '-'}` : S.conn.message || '';
+  const note = $('#sideNote');
+  if (S.conn.ok) {
+    const mins = S.syncIntervalSec ? Math.round(S.syncIntervalSec / 60) : 5;
+    note.textContent = `自动同步 · 更新于 ${timeOfMs(S.syncedAt)}（每 ${mins} 分钟）`;
+  } else {
+    note.textContent = S.conn.message || '';
+  }
   $('#tokenSource').textContent = S.tokenSource ? `令牌来源：${S.tokenSource}` : '';
   const link = $('#baseLink');
   link.href = `https://alink-app.feishu.cn/base/${S.base.baseToken || ''}?table=${S.base.tableId || ''}`;
   if (S.conn.ok) hideBanner();
-  else showBanner(`无法连接：${S.conn.message}。请在「设置」中更新 Base/Table ID 或飞书令牌。`);
+  else showBanner(`无法连接：${S.conn.message}。请在「设置」中检查数据源与凭据。`);
+}
+
+function timeOfMs(ms) {
+  if (!ms) return '--:--';
+  const d = new Date(ms + 8 * 3600 * 1000);
+  return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 }
 
 function showBanner(msg) {
@@ -652,8 +666,13 @@ function bind() {
   $('#btnPunchOut').addEventListener('click', () => punch('out'));
   $('#btnSaveSettings').addEventListener('click', saveSettings);
   $('#btnReload').addEventListener('click', async () => {
-    await loadState();
-    toast('已刷新');
+    try {
+      await api('/api/refresh', { method: 'POST' });
+      await loadState();
+      toast('已同步最新数据');
+    } catch (err) {
+      toast(err.message, true);
+    }
   });
   $('#searchInput').addEventListener('input', renderRecords);
   $('#filterType').addEventListener('change', renderRecords);
