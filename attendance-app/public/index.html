@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>工时账本 · 上下班打卡与加班分析</title>
+<link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">工</div>
+      <div class="brand-text">
+        <strong>工时账本</strong>
+        <span>Time &amp; Overtime</span>
+      </div>
+    </div>
+    <nav class="nav">
+      <button class="nav-item active" data-view="today"><span class="ico">◐</span>今日打卡</button>
+      <button class="nav-item" data-view="records"><span class="ico">☰</span>打卡记录</button>
+      <button class="nav-item" data-view="analysis"><span class="ico">◔</span>加班分析</button>
+      <button class="nav-item" data-view="settings"><span class="ico">⚙</span>设置</button>
+    </nav>
+    <div class="side-foot">
+      <div class="conn" id="connPill"><span class="dot"></span><span id="connText">连接中…</span></div>
+      <div class="side-note" id="sideNote">数据源：飞书多维表格</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <h1 id="pageTitle">今日打卡</h1>
+        <p id="pageSub" class="sub">记录上下班时间，自动核算加班</p>
+      </div>
+      <div class="top-actions">
+        <select id="monthSelect" class="select"></select>
+        <button class="btn primary" id="btnNew">＋ 新增记录</button>
+      </div>
+    </header>
+
+    <div id="banner" class="banner hidden"></div>
+
+    <section class="view active" id="view-today">
+      <div class="hero-grid">
+        <div class="card punch-card">
+          <div class="punch-head">
+            <div>
+              <div class="label" id="todayLabel">今天</div>
+              <div class="clock" id="clock">--:--:--</div>
+            </div>
+            <div class="punch-state" id="punchState">未打卡</div>
+          </div>
+          <div class="punch-times">
+            <div class="pt"><span>上班</span><strong id="todayIn">--:--</strong></div>
+            <div class="pt-divider"></div>
+            <div class="pt"><span>下班</span><strong id="todayOut">--:--</strong></div>
+            <div class="pt-divider"></div>
+            <div class="pt"><span>今日加班</span><strong id="todayOt" class="warm">--</strong></div>
+          </div>
+          <div class="punch-actions">
+            <button class="btn primary lg" id="btnPunchIn">上班打卡</button>
+            <button class="btn ghost lg" id="btnPunchOut">下班打卡</button>
+          </div>
+          <p class="hint" id="punchHint">点击按钮以当前时间打卡，也可以在记录中手动修正</p>
+        </div>
+        <div class="card stat-card">
+          <div class="stat-label">本月加班</div>
+          <div class="stat-value" id="statMonthOt">--<small>h</small></div>
+          <div class="stat-sub" id="statMonthOtSub">--</div>
+          <div class="spark" id="monthSpark"></div>
+        </div>
+        <div class="card stat-card">
+          <div class="stat-label">本月加班天数</div>
+          <div class="stat-value" id="statOtDays">--<small>天</small></div>
+          <div class="stat-sub" id="statOtDaysSub">--</div>
+          <div class="spark" id="monthSpark2"></div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h2>近 30 天加班时长</h2>
+            <span class="legend"><i class="dot warm"></i>加班 <i class="dot cool"></i>正常</span>
+          </div>
+          <div class="chart" id="chart30"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>本周打卡</h2><span class="muted" id="weekRange"></span></div>
+          <div class="week-list" id="weekList"></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>最近记录</h2>
+          <button class="link-btn" data-jump="records">查看全部 →</button>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>日期</th><th>上班</th><th>下班</th><th>工时</th><th>加班</th><th>备注</th><th></th></tr></thead>
+            <tbody id="recentBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-records">
+      <div class="card">
+        <div class="card-head">
+          <h2>全部打卡记录</h2>
+          <div class="filters">
+            <input id="searchInput" class="input" placeholder="搜索备注 / 日期…" />
+            <select id="filterType" class="select">
+              <option value="all">全部</option>
+              <option value="ot">仅加班</option>
+              <option value="weekend">仅周末</option>
+              <option value="missing">缺卡</option>
+            </select>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>日期</th><th>星期</th><th>上班</th><th>下班</th><th>工时</th><th>加班</th><th>备注</th><th></th></tr></thead>
+            <tbody id="recordsBody"></tbody>
+          </table>
+        </div>
+        <div class="table-foot"><span id="recordCount">共 0 条</span></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-analysis">
+      <div class="kpi-row">
+        <div class="card kpi"><span>加班总时长（本月）</span><strong id="kpiOt">--</strong><em id="kpiOtNote"></em></div>
+        <div class="card kpi"><span>日均加班</span><strong id="kpiAvg">--</strong><em>按打卡天数平均</em></div>
+        <div class="card kpi"><span>平均下班时间</span><strong id="kpiLeave">--</strong><em id="kpiLeaveNote"></em></div>
+        <div class="card kpi"><span>最晚一次下班</span><strong id="kpiLatest">--</strong><em id="kpiLatestNote"></em></div>
+      </div>
+      <div class="grid-2">
+        <div class="card"><div class="card-head"><h2>每日加班趋势</h2><span class="muted" id="trendNote"></span></div><div class="chart tall" id="chartTrend"></div></div>
+        <div class="card"><div class="card-head"><h2>星期分布</h2><span class="muted">平均加班（小时）</span></div><div class="weekday-bars" id="weekdayBars"></div></div>
+      </div>
+      <div class="grid-2">
+        <div class="card"><div class="card-head"><h2>月度汇总</h2></div><div class="month-table" id="monthTable"></div></div>
+        <div class="card"><div class="card-head"><h2>加班 TOP 5</h2></div><div class="rank-list" id="rankList"></div></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-settings">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head"><h2>加班计算口径</h2><span class="muted">与表格公式一致</span></div>
+          <div class="rule-list" id="ruleSummary"></div>
+          <p class="hint">工作日按「下班时间 − 标准下班时间」计加班；周末及法定节假日按在岗时长（可含午休扣除）计加班，并按最小粒度向下取整。数值与表内「当日加班时长」公式列保持一致。</p>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>表格字段映射</h2><span class="muted">读取自多维表格</span></div>
+          <div class="form" id="mappingForm"><div class="empty-note" id="mappingEmpty">连接成功后会自动识别字段，也可手动指定。</div></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>数据源</h2><span class="muted" id="tokenSource"></span></div>
+        <div class="form">
+          <label class="field"><span>Base Token</span><input class="input" id="cfgBase" /></label>
+          <label class="field"><span>Table ID</span><input class="input" id="cfgTable" /></label>
+          <label class="field"><span>飞书 user_access_token（留空则用服务端凭据）</span><input class="input" id="cfgToken" type="password" placeholder="不填写则使用服务端凭据" /></label>
+          <div class="row">
+            <button class="btn primary" id="btnSaveSettings">保存并重新连接</button>
+            <button class="btn ghost" id="btnReload">刷新数据</button>
+            <a class="btn ghost" id="baseLink" target="_blank" rel="noreferrer">在飞书中打开</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="modal-mask hidden" id="modalMask">
+  <div class="modal">
+    <div class="modal-head"><h3 id="modalTitle">新增记录</h3><button class="icon-btn" id="modalClose">✕</button></div>
+    <div class="modal-body">
+      <label class="field"><span>日期</span><input class="input" id="fDate" type="date" /></label>
+      <div class="row">
+        <label class="field"><span>上班时间</span><input class="input" id="fIn" type="time" /></label>
+        <label class="field"><span>下班时间</span><input class="input" id="fOut" type="time" /></label>
+      </div>
+      <label class="field"><span>日期类型</span>
+        <select class="select" id="fType">
+          <option value="法定工作日">法定工作日（17:00 后计加班）</option>
+          <option value="周末">周末（全部工时计加班）</option>
+          <option value="法定节假日">法定节假日（全部工时计加班）</option>
+        </select>
+      </label>
+      <label class="field"><span>备注</span><input class="input" id="fNote" placeholder="例如：版本发布、周末值班" /></label>
+      <div class="calc-preview" id="calcPreview">填写时间后自动计算加班</div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn ghost" id="btnCancel">取消</button>
+      <button class="btn primary" id="btnSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<script src="/app.js"></script>
+</body>
+</html>
