@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>工时账本 · 考勤与加班分析</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="toast" class="toast"></div>
+
+  <div class="layout">
+    <!-- 侧边栏 -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo">⏱</div>
+        <div>
+          <div class="brand-name">工时账本</div>
+          <div class="brand-sub">考勤与加班分析</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-view="today"><span class="nav-ico">📌</span>今日打卡</button>
+        <button class="nav-item" data-view="records"><span class="nav-ico">📋</span>打卡记录</button>
+        <button class="nav-item" data-view="analysis"><span class="nav-ico">📊</span>加班分析</button>
+        <button class="nav-item" data-view="settings"><span class="nav-ico">⚙️</span>设置</button>
+      </nav>
+
+      <div class="side-foot">
+        <div id="connPill" class="conn bad">
+          <span class="conn-dot"></span>
+          <span id="connText">连接中…</span>
+        </div>
+        <div id="sideNote" class="side-note"></div>
+        <div id="tokenSource" class="side-note muted"></div>
+        <button id="btnToken" class="btn ghost sm token-btn">🔑 更新令牌</button>
+        <a id="baseLink" class="side-link" href="#" target="_blank" rel="noopener">在飞书中打开多维表格 ↗</a>
+      </div>
+    </aside>
+
+    <!-- 主区域 -->
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="pageTitle">今日打卡</h1>
+          <p id="pageSub" class="page-sub">记录上下班时间，自动核算加班</p>
+        </div>
+        <div class="topbar-right">
+          <select id="monthSelect" class="select month-select"></select>
+          <span id="clock" class="clock"></span>
+          <button id="btnReload" class="btn ghost" title="重新同步">⟳ 同步</button>
+          <button id="btnNew" class="btn primary">＋ 新增记录</button>
+        </div>
+      </header>
+
+      <div id="banner" class="banner hidden"></div>
+
+      <!-- 今日打卡 -->
+      <section id="view-today" class="view active">
+        <div class="today-grid">
+          <div class="card punch-card">
+            <div class="punch-head">
+              <span id="todayLabel" class="today-label">—</span>
+              <span id="punchState" class="punch-state">未打卡</span>
+            </div>
+            <div class="punch-times">
+              <div class="ptime"><span class="ptime-label">上班</span><strong id="todayIn">--:--</strong></div>
+              <div class="ptime"><span class="ptime-label">下班</span><strong id="todayOut">--:--</strong></div>
+              <div class="ptime warm"><span class="ptime-label">加班</span><strong id="todayOt">--</strong></div>
+            </div>
+            <p id="punchHint" class="punch-hint"></p>
+            <div class="punch-actions">
+              <button id="btnPunchIn" class="btn primary lg">上班打卡</button>
+              <button id="btnPunchOut" class="btn warm lg">下班打卡</button>
+            </div>
+          </div>
+
+          <div class="stat-cards">
+            <div class="card stat-card">
+              <div class="stat-title">本月加班</div>
+              <div id="statMonthOt" class="stat-num">0<small>h</small></div>
+              <div id="statMonthOtSub" class="stat-sub"></div>
+              <div id="monthSpark" class="spark"></div>
+            </div>
+            <div class="card stat-card">
+              <div class="stat-title">加班天数</div>
+              <div id="statOtDays" class="stat-num">0<small>天</small></div>
+              <div id="statOtDaysSub" class="stat-sub"></div>
+              <div id="monthSpark2" class="spark"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>近 30 天加班趋势</h3></div>
+          <div id="chart30" class="chart30"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>本周概览</h3><span id="weekRange" class="muted"></span></div>
+          <div id="weekList" class="week-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>最近记录</h3><button class="btn ghost sm" data-jump="records">全部 →</button></div>
+          <table class="table">
+            <thead><tr><th>日期</th><th>上班</th><th>下班</th><th>在岗</th><th>加班</th><th>备注</th><th>操作</th></tr></thead>
+            <tbody id="recentBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 打卡记录 -->
+      <section id="view-records" class="view">
+        <div class="card">
+          <div class="records-toolbar">
+            <input id="searchInput" class="input" placeholder="搜索日期或备注…">
+            <select id="filterType" class="select">
+              <option value="all">全部记录</option>
+              <option value="ot">仅加班</option>
+              <option value="weekend">周末 / 节假日</option>
+              <option value="missing">缺卡</option>
+            </select>
+            <span id="recordCount" class="muted"></span>
+          </div>
+          <table class="table">
+            <thead><tr><th>日期</th><th>星期</th><th>上班</th><th>下班</th><th>在岗</th><th>加班</th><th>备注</th><th>操作</th></tr></thead>
+            <tbody id="recordsBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 加班分析 -->
+      <section id="view-analysis" class="view">
+        <div class="kpi-grid">
+          <div class="card kpi"><div class="kpi-title">本月加班总量</div><div id="kpiOt" class="kpi-num">0h</div><div id="kpiOtNote" class="kpi-note"></div></div>
+          <div class="card kpi"><div class="kpi-title">日均加班</div><div id="kpiAvg" class="kpi-num">0h</div><div class="kpi-note">按出勤天平均</div></div>
+          <div class="card kpi"><div class="kpi-title">平均下班时间</div><div id="kpiLeave" class="kpi-num">--</div><div id="kpiLeaveNote" class="kpi-note"></div></div>
+          <div class="card kpi"><div class="kpi-title">最晚一次下班</div><div id="kpiLatest" class="kpi-num">--</div><div id="kpiLatestNote" class="kpi-note"></div></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>月度逐日加班</h3><span id="trendNote" class="muted"></span></div>
+          <div id="chartTrend" class="chart-trend"></div>
+        </div>
+
+        <div class="analysis-grid">
+          <div class="card">
+            <div class="card-head"><h3>星期分布（平均加班）</h3></div>
+            <div id="weekdayBars" class="wd-bars"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>加班 TOP 5</h3></div>
+            <div id="rankList" class="rank-list"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>逐月汇总</h3></div>
+          <div id="monthTable" class="month-table"></div>
+        </div>
+      </section>
+
+      <!-- 设置 -->
+      <section id="view-settings" class="view">
+        <div class="card">
+          <div class="card-head"><h3>访问令牌</h3></div>
+          <p class="hint">飞书用户令牌约 2 小时过期。点击下方按钮粘贴新令牌，验证通过后会保存在<b>本浏览器</b>，之后每次访问自动携带，无需重新部署站点。</p>
+          <div style="margin-top:12px"><button id="btnToken2" class="btn primary">🔑 更新 / 更换令牌</button></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>数据源</h3></div>
+          <label class="field"><span>多维表格 Base Token</span><input id="cfgBase" class="input" placeholder="bascn... 或 app 令牌"></label>
+          <label class="field"><span>数据表 Table ID</span><input id="cfgTable" class="input" placeholder="tbl..."></label>
+          <label class="field"><span>当前令牌状态</span><input id="cfgToken" class="input" readonly placeholder="未保存本地令牌"></label>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>字段映射</h3></div>
+          <div id="mappingEmpty" class="empty">暂未读取到表格字段，请先确保令牌有效。</div>
+          <div id="mappingForm"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>计算口径</h3></div>
+          <div id="ruleSummary" class="rule-summary"></div>
+        </div>
+
+        <div class="settings-actions">
+          <button id="btnSaveSettings" class="btn primary">保存设置</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 编辑 / 新增模态框 -->
+  <div id="modalMask" class="modal-mask hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="modalTitle">新增记录</h3>
+        <button id="modalClose" class="icon-btn">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field"><span>日期</span><input id="fDate" type="date" class="input"></label>
+        <div class="field-row">
+          <label class="field"><span>上班时间</span><input id="fIn" type="time" class="input"></label>
+          <label class="field"><span>下班时间</span><input id="fOut" type="time" class="input"></label>
+        </div>
+        <label class="field"><span>日期类型</span>
+          <select id="fType" class="select">
+            <option value="法定工作日">法定工作日</option>
+            <option value="周末">周末</option>
+            <option value="法定节假日">法定节假日</option>
+          </select>
+        </label>
+        <label class="field"><span>备注</span><input id="fNote" class="input" placeholder="可选"></label>
+        <div id="calcPreview" class="calc-preview"></div>
+      </div>
+      <div class="modal-foot">
+        <button id="btnCancel" class="btn ghost">取消</button>
+        <button id="btnSave" class="btn primary">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 令牌更新模态框 -->
+  <div id="tokenMask" class="modal-mask hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>更新飞书访问令牌</h3>
+        <button id="tokenClose" class="icon-btn">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint">粘贴新的 <b>user_access_token</b>（通常以 <code>eyJ</code> 开头，长度约 2000 字符）。点「验证并保存」后，令牌会存入本浏览器，之后每次访问自动携带，站点重启也不受影响。</p>
+        <textarea id="tokenInput" class="input token-area" rows="5" placeholder="在此粘贴令牌…" spellcheck="false"></textarea>
+        <div id="tokenMsg" class="calc-preview">未验证</div>
+      </div>
+      <div class="modal-foot">
+        <button id="tokenClear" class="btn ghost">清除本地令牌</button>
+        <button id="tokenVerify" class="btn primary">验证并保存</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
